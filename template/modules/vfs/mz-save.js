@@ -13,6 +13,7 @@ const {
   origStatSync,
   origReaddirSync,
   origCopyFileSync,
+  origWriteFileSync,
   origMkdirSync
 } = require('./path-resolver.js');
 
@@ -36,38 +37,56 @@ function setupMzSaveManager(options = {}) {
     }
   } catch (e) {}
 
+  // 1. Restore missing or 0-byte saves from .bak/ before any legacy migration.
   try {
-    const legacyDirs = getLegacySaveDirs();
-    for (const legDir of legacyDirs) {
-      if (origExistsSync.call(fs, legDir)) {
-        const files = origReaddirSync.call(fs, legDir);
-        for (const file of files) {
-          if (file.endsWith('.rmmzsave') || file.endsWith('.rmmzsave.bak')) {
-            const src = path.join(legDir, file);
-            const dest = path.join(targetSaveDir, file);
-            let shouldCopy = false;
-            if (!origExistsSync.call(fs, dest)) {
-              shouldCopy = true;
-            } else {
+    const bakDir = path.join(targetSaveDir, '.bak');
+    if (origExistsSync.call(fs, bakDir)) {
+      const bakFiles = origReaddirSync.call(fs, bakDir);
+      for (const bakFile of bakFiles) {
+        if (!bakFile.endsWith('.rmmzsave.bak')) continue;
+        const src = path.join(bakDir, bakFile);
+        const dest = path.join(targetSaveDir, bakFile.slice(0, -4));
+        try {
+          const srcStat = origStatSync.call(fs, src);
+          if (srcStat.size <= 0) continue;
+          const needsRestore = !origExistsSync.call(fs, dest) || origStatSync.call(fs, dest).size === 0;
+          if (needsRestore) {
+            logger.info(`Restoring MZ save from .bak: ${bakFile} -> ${dest}`);
+            origCopyFileSync.call(fs, src, dest);
+          }
+        } catch (e) {}
+      }
+    }
+  } catch (e) {
+    logger.warn('Failed to restore MZ saves from .bak:', e);
+  }
+
+  // 2. One-time legacy migration from game/save/ -> root save/ (never overwrite existing saves).
+  try {
+    const markerPath = path.join(targetSaveDir, '.mkmv-migrated');
+    if (!origExistsSync.call(fs, markerPath)) {
+      const legacyDirs = getLegacySaveDirs();
+      for (const legDir of legacyDirs) {
+        if (origExistsSync.call(fs, legDir)) {
+          const files = origReaddirSync.call(fs, legDir);
+          for (const file of files) {
+            if (file.endsWith('.rmmzsave') || file.endsWith('.rmmzsave.bak')) {
+              const src = path.join(legDir, file);
+              const dest = path.join(targetSaveDir, file);
               try {
                 const srcStat = origStatSync.call(fs, src);
-                const destStat = origStatSync.call(fs, dest);
-                if (file === 'global.rmmzsave') {
-                  if (srcStat.size > destStat.size) {
-                    shouldCopy = true;
-                  }
-                } else if (srcStat.mtimeMs > destStat.mtimeMs && srcStat.size > 0) {
-                  shouldCopy = true;
+                if (srcStat.size > 0 && !origExistsSync.call(fs, dest)) {
+                  logger.info(`Migrating legacy save file: ${file} -> ${dest}`);
+                  origCopyFileSync.call(fs, src, dest);
                 }
               } catch (e) {}
-            }
-            if (shouldCopy) {
-              logger.info(`Migrating legacy save file: ${file} -> ${dest}`);
-              origCopyFileSync.call(fs, src, dest);
             }
           }
         }
       }
+      try {
+        origWriteFileSync.call(fs, markerPath, new Date().toISOString() + '\n', 'utf8');
+      } catch (e) {}
     }
   } catch (e) {
     logger.warn('Failed to migrate legacy save files:', e);

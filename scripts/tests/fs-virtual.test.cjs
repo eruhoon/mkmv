@@ -152,6 +152,45 @@ test('setupVirtualFs with isMZ redirects save writes and migrates legacy saves',
   fs.rmSync(rootDir, { recursive: true, force: true });
 });
 
+test('setupMzSaveManager prioritizes .bak recovery and never overwrites user saves with legacy files', () => {
+  const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mkmv-test-mz-safe-'));
+  const gameDir = path.join(rootDir, 'game');
+  const legacySaveDir = path.join(gameDir, 'save');
+  const rootSaveDir = path.join(rootDir, 'save');
+  const bakDir = path.join(rootSaveDir, '.bak');
+
+  fs.mkdirSync(legacySaveDir, { recursive: true });
+  fs.mkdirSync(bakDir, { recursive: true });
+
+  // Bundled legacy save in game/save/ (larger size and newer mtime)
+  const legacyGlobal = path.join(legacySaveDir, 'global.rmmzsave');
+  const legacySlot = path.join(legacySaveDir, 'file0.rmmzsave');
+  fs.writeFileSync(legacyGlobal, 'bundled-legacy-global-with-extra-padding-bytes', 'utf8');
+  fs.writeFileSync(legacySlot, 'bundled-legacy-slot0', 'utf8');
+
+  // User's .bak global save exists while root save/global.rmmzsave is missing
+  fs.writeFileSync(path.join(bakDir, 'global.rmmzsave.bak'), 'user-bak-global', 'utf8');
+  // User's own file0.rmmzsave already exists in root save/ (older mtime or smaller size)
+  fs.writeFileSync(path.join(rootSaveDir, 'file0.rmmzsave'), 'user-slot0', 'utf8');
+
+  setupVirtualFs({ gameDir, gameRootDir: rootDir, isMZ: true });
+
+  // 1. global.rmmzsave must be restored from .bak/, NOT overwritten by bundled game/save/
+  assert.equal(fs.readFileSync(path.join(rootSaveDir, 'global.rmmzsave'), 'utf8'), 'user-bak-global');
+  // 2. Existing user file0.rmmzsave must NOT be overwritten by game/save/file0.rmmzsave
+  assert.equal(fs.readFileSync(path.join(rootSaveDir, 'file0.rmmzsave'), 'utf8'), 'user-slot0');
+  // 3. Migration marker is written; subsequent boots won't re-import deleted files
+  const { origExistsSync, origWriteFileSync } = require(path.join(__dirname, '..', '..', 'template', 'modules', 'vfs', 'path-resolver.js'));
+  assert.equal(fs.existsSync(path.join(rootSaveDir, '.mkmv-migrated')), true);
+  fs.unlinkSync(path.join(rootSaveDir, 'file0.rmmzsave'));
+  origWriteFileSync.call(fs, legacySlot, 'bundled-legacy-slot0-readded', 'utf8');
+
+  setupVirtualFs({ gameDir, gameRootDir: rootDir, isMZ: true });
+  assert.equal(origExistsSync.call(fs, path.join(rootSaveDir, 'file0.rmmzsave')), false);
+
+  fs.rmSync(rootDir, { recursive: true, force: true });
+});
+
 test('setupVirtualFs in MV mode does not redirect to root save', () => {
   const rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'mkmv-test-mv-root-'));
   const gameDir = path.join(rootDir, 'www');
